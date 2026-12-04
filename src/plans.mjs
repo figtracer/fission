@@ -3,7 +3,7 @@ import { mkdir, readFile, access } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import { root, directory, readJSON, writeJSON, providerId } from "./state.mjs";
 import { recipe, duration, start, sourceRecipes } from "./workspace.mjs";
-import { quote, money, runProcess, paymentTerms, providerWarning, gpuSpec } from "./provider.mjs";
+import { quote, money, runProcess, paymentTerms, providerWarning, gpuSpec, gpuMatches } from "./provider.mjs";
 import { catalog, machineCapabilities, quotePublicKey, regionsFor } from "./compute.mjs";
 import { amount, vmCeiling } from "./budget.mjs";
 
@@ -19,15 +19,15 @@ export const providers = [{
   reason: "October 2, 2026: signup and billing reads verified. Persistent ARM64 containers with monthly credit billing; managed deletion, credit reconciliation and deadline enforcement remain unqualified.",
   evidence: "https://buildwithlocus.com/billing.md",
 }, {
-  id: "modal-tempo", available: true, gateway: "Tempo", operator: "Modal",
+  id: "modal-tempo", available: false, gateway: "Tempo", operator: "Modal",
   price: "Dynamic creation + $0.0001 per lifecycle call", payment: "MPP tempo.charge",
   capabilities: { os: "linux", kind: "sandbox", architecture: null, cpu: null, memoryGiB: null, diskGiB: null, p2p: false, customImage: false, expiry: true },
   evidence: "https://modal.mpp.tempo.xyz",
-  limitations: "Gateway accepts a timeout and an optional Modal GPU type (run --gpu). It prices unknown GPU names instead of rejecting them, so Fission accepts only listed types and checks nvidia-smi on the sandbox before bootstrap. No CPU/memory reservation, architecture selection, P2P ports, or image selection. Managed tasks reserve polling costs; resource guarantees remain limited to the verified GPU.",
+  reason: "December 4, 2026: modal.mpp.tempo.xyz returns HTTP 404 on every route and Modal is no longer in the MPP service directory. Saved sandbox records stay observable for status and cleanup; --gpu selects compute GPU VMs instead.",
 }, {
   id: "compute-mpp", available: true, gateway: "x402layer", operator: "Vultr / DigitalOcean",
   price: "Live per-plan VM prices; quote before purchase",
-  limitations: "Vultr and DigitalOcean Linux x86_64 VMs through one gateway. Qualified Vultr plans can use a prepaid starter upgrade; DigitalOcean prepays whole days. October 15 DigitalOcean resize did not converge during live validation, so it remains disabled. Capacity is verified on the guest. Early deletion does not imply a refund.",
+  limitations: "Vultr and DigitalOcean Linux x86_64 VMs through one gateway, including Vultr GPU plans selected with --gpu. Qualified Vultr plans can use a prepaid starter upgrade; GPU plans and DigitalOcean prepay whole days. October 15 DigitalOcean resize did not converge during live validation, so it remains disabled. Capacity is verified on the guest. Early deletion does not imply a refund.",
   payment: "MPP tempo.charge",
 }, {
   id: "runpod", available: false, gateway: "compute-mpp", operator: "RunPod",
@@ -201,12 +201,16 @@ export async function machineOffers(options, machines) {
   const cap = await vmCeiling(profile, options["max-spend"]);
   if (cap === null || money(cap) <= 0n) throw new Error("Set a VM ceiling with budget --vm-max-spend AMOUNT --approve, or pass machines --max-spend AMOUNT for discovery.");
   const seconds = duration(options.duration || "24h");
+  // GPU plans have no starter family, so they are always provisioned directly.
+  const direct = options["no-resize"] || options.gpu !== undefined;
+  if (options.gpu !== undefined) gpuSpec(options.gpu);
   machines ??= await catalog();
   const regions = await regionsFor(options.region);
   const candidates = [], seen = new Set();
   let compatible = 0, omitted = 0, unsupportedLease = 0, resizePolicy = 0;
   for (const machine of machines) {
-    if (!["vultr", "digitalocean"].includes(machine.provider) || !Array.isArray(machine.locations) || seen.has(machine.id)) continue;
+    if (!["vultr", "digitalocean"].includes(machine.provider) || !Array.isArray(machine.locations) || seen.has(machine.id) ||
+        (options.gpu !== undefined && !gpuMatches(options.gpu, machine))) continue;
     seen.add(machine.id);
     let capabilities;
     try { capabilities = machineCapabilities(machine); }
@@ -215,9 +219,9 @@ export async function machineOffers(options, machines) {
       (typeof value === "number" ? capabilities[key] < value : capabilities[key] !== value))) continue;
     for (const region of regions(machine).sort()) {
       compatible++;
-      if (machine.provider === "vultr" && seconds < 86400 && !options["no-resize"] && resizePolicyReason(machine)) { resizePolicy++; continue; }
+      if (machine.provider === "vultr" && seconds < 86400 && !direct && resizePolicyReason(machine)) { resizePolicy++; continue; }
       let rental;
-      try { rental = rentalFor(machine, machines, seconds, region, options["no-resize"]); }
+      try { rental = rentalFor(machine, machines, seconds, region, direct); }
       catch { compatible--; omitted++; continue; }
       if (!rental) { unsupportedLease++; continue; }
       if (rental.estimate > money(cap)) continue;
@@ -239,7 +243,7 @@ export async function machineOffers(options, machines) {
     try {
       offer = await quote("create", { plan: lease?.starter.id || machine.id, provider: machine.provider, region,
         os_id: machine.provider === "digitalocean" ? "ubuntu-24-04-x64" : 2284, prepaid_hours: lease?.prepaidHours || prepaidHours, label: "fission-quote",
-        ...(machine.provider === "digitalocean" ? { ssh_public_key: quotePublicKey } : {}) }, "compute-mpp");
+        ...(machine.provider === "digitalocean" ? { ssh_public_key: quotePublicKey } : {}) }, "compute-mpp", undefined, cap);
       quoted = quotedLease(lease, offer.amount);
     }
     catch (error) { quoteErrors.push({ provider: "compute-mpp", machine: machine.id, reason: error.message }); continue; }
@@ -280,16 +284,17 @@ export async function createPlan(name, options, task) {
   }
   if (options.gpu !== undefined) {
     gpuSpec(options.gpu);
-    if ((options.provider && options.provider !== "modal-tempo") || options.machine || options.region || options.cheapest)
-      throw new Error("--gpu selects a Modal sandbox; use it with --provider modal-tempo and without --machine, --region or --cheapest.");
+    if ((options.provider && options.provider !== "compute-mpp") || options.machine)
+      throw new Error("--gpu selects the cheapest matching compute GPU VM; do not combine it with --machine or another provider.");
+    // GPU plans are compared like --cheapest and bought directly for whole days.
+    options = { ...options, provider: "compute-mpp", cheapest: true, "no-resize": true, region: options.region || "anywhere" };
   }
-  // A GPU sandbox pays for one nvidia-smi check before its bootstrap launch.
   if (task?.browser) task.browser.quote = (await quote("browser-create", task.browser.body, "browserbase")).amount;
   const headroom = (task && options.provider === "modal-tempo"
     // One observation per 15s plus bootstrap/work, cancellation and collection.
     // Transfers remain bounded by the allocation; teardown has its own reserve.
     ? BigInt(Math.ceil(duration(options.duration) / 15) + managedLifecycleCalls) * 100n
-    : options.gpu === undefined ? minimumHeadroom : minimumHeadroom + 100n) + (task?.browser ? money(task.browser.quote) : 0n);
+    : minimumHeadroom) + (task?.browser ? money(task.browser.quote) : 0n);
   if (options.budget !== undefined) {
     if (options["max-spend"] !== undefined || options["total-spend"] !== undefined)
       throw new Error("Use --budget alone, or separate --max-spend and --total-spend caps.");
@@ -346,7 +351,7 @@ export async function createPlan(name, options, task) {
   const totalCap = options["total-spend"];
   let creationCap = options["max-spend"];
   if (money(creationCap) <= 0n || money(totalCap) < money(creationCap) + headroom)
-    throw new Error(`Set --total-spend above the creation cap, leaving at least ${options.gpu === undefined ? "a launch and two shutdown calls" : "a GPU check, a launch and two shutdown calls"} (${amount(headroom)}).`);
+    throw new Error(`Set --total-spend above the creation cap, leaving at least a launch and two shutdown calls (${amount(headroom)}).`);
   if (machine) {
     const cap = await vmCeiling(profile);
     if (cap !== null && money(totalCap) > money(cap)) throw new Error("Workspace allocation exceeds the configured VM ceiling.");
@@ -359,7 +364,7 @@ export async function createPlan(name, options, task) {
     source = { url: options.repo, commit: options.ref };
   }
   if (definition.afterCheckout?.length && !source) throw new Error("afterCheckout requires a public --repo and exact --ref commit.");
-  let body = { timeout, ...(options.gpu === undefined ? {} : { gpu: options.gpu }) };
+  let body = { timeout };
   if (machine) {
     await mkdir(directory(name), { recursive: true, mode: 0o700 });
     const key = join(directory(name), "id_ed25519");
@@ -384,7 +389,7 @@ export async function createPlan(name, options, task) {
   const skipped = [];
   for (const candidate of candidates) {
     try {
-      const current = await quote("create", candidate.body, provider);
+      const current = await quote("create", candidate.body, provider, undefined, creationCap);
       if (money(current.amount) > money(creationCap)) throw new Error("Creation quote exceeds its cap.");
       candidate.lease = quotedLease(candidate.lease, current.amount);
       chosen = candidate; offer = current; break;
@@ -400,7 +405,7 @@ export async function createPlan(name, options, task) {
   if (selection) selection = { ...selection, selectedQuote: offer.amount, skipped,
     alternates: candidates.filter((item) => item !== chosen) };
   else if (options.budget !== undefined) creationCap = offer.amount;
-  const value = { version: 1, status: "planned", id: randomUUID(), name, project: basename(process.cwd()), profile, requirements, provider, providerWarning: providerWarning(provider), kind: machine ? "linux-vm" : "linux-sandbox", capabilities: capabilities || providers.find((item) => item.id === provider).capabilities, machine, lease, durationSeconds: timeout, creationQuote: offer.amount, creationCap, totalCap, source, recipe: definition, body, selection, createdAt: new Date().toISOString() };
+  const value = { version: 1, status: "planned", id: randomUUID(), name, project: basename(process.cwd()), profile, requirements, provider, providerWarning: providerWarning(provider), kind: machine ? "linux-vm" : "linux-sandbox", capabilities: capabilities || providers.find((item) => item.id === provider).capabilities, machine, ...(options.gpu === undefined ? {} : { gpu: options.gpu }), lease, durationSeconds: timeout, creationQuote: offer.amount, creationCap, totalCap, source, recipe: definition, body, selection, createdAt: new Date().toISOString() };
   if (task) value.task = task;
   value.digest = digest(value);
   await writeJSON(planFile(value.id), value);
@@ -431,8 +436,8 @@ export async function openPlan(name, id) {
   const skipped = [];
   for (const candidate of candidates) {
     try {
-      if (machines) validateCandidate(machines, candidate);
-      const current = await quote("create", candidate.body, value.provider);
+      if (machines) validateCandidate(machines, candidate, value.gpu);
+      const current = await quote("create", candidate.body, value.provider, undefined, value.creationCap);
       if (money(current.amount) > money(value.creationCap)) throw new Error("Current quote exceeds the approved creation cap.");
       candidate.lease = quotedLease(candidate.lease, current.amount);
       chosen = candidate; offer = current; break;
@@ -448,13 +453,14 @@ export async function openPlan(name, id) {
     selection: value.selection ? { ...value.selection, chosen: chosen.machine.id, openSkipped: skipped } : undefined });
 }
 
-function validateCandidate(machines, candidate) {
+function validateCandidate(machines, candidate, gpu) {
   const operator = candidate.machine.provider || "vultr";
   if (!["vultr", "digitalocean"].includes(operator) || candidate.body.provider !== operator ||
       (operator === "digitalocean" && (candidate.lease || candidate.body.os_id !== "ubuntu-24-04-x64")))
     throw new Error("Compute provider or image differs from the saved machine contract.");
   const current = machines.find((item) => item.id === candidate.machine.id && item.provider === operator);
-  if (!current || !current.locations.includes(candidate.body.region) || JSON.stringify(machineCapabilities(current)) !== JSON.stringify(candidate.capabilities))
+  if (!current || !current.locations.includes(candidate.body.region) || JSON.stringify(machineCapabilities(current)) !== JSON.stringify(candidate.capabilities) ||
+      (gpu !== undefined && !gpuMatches(gpu, current)))
     throw new Error("Compute plan capacity changed. Generate a fresh plan.");
   if (candidate.lease) {
     const policyReason = resizePolicyReason(current);

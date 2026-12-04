@@ -13,19 +13,23 @@ const tempo = process.env.FISSION_TEMPO || process.env.LOANER_TEMPO || join(home
 
 export const money = units;
 
-// Modal GPU types accepted by --gpu. The gateway prices unknown names instead of
-// rejecting them, so names are checked here and the guest is checked after purchase.
-// Memory floors are MiB as reported by nvidia-smi; the A100 types differ only by memory.
+// GPU types accepted by --gpu. Compute catalog plans match on the operator's GPU
+// type and whole-device memory; fractional vGPU plans never match. The guest is
+// checked with nvidia-smi after purchase. Memory floors are MiB as reported by
+// nvidia-smi; the A100 types differ only by memory. Patterns allow vGPU suffixes
+// such as A100D-80C. T4, L4 and A10G remain for saved Modal sandbox records.
 const gpuModels = {
-  T4: { pattern: /\bT4\b/, minMiB: 15000 },
-  L4: { pattern: /\bL4\b/, minMiB: 22000 },
-  A10G: { pattern: /\bA10G\b/, minMiB: 22000 },
-  L40S: { pattern: /\bL40S\b/, minMiB: 45000 },
-  "A100-40GB": { pattern: /\bA100\b/, minMiB: 39000, maxMiB: 60000 },
-  "A100-80GB": { pattern: /\bA100\b/, minMiB: 79000 },
-  H100: { pattern: /\bH100\b/, minMiB: 79000 },
-  H200: { pattern: /\bH200\b/, minMiB: 139000 },
-  B200: { pattern: /\bB200\b/, minMiB: 178000 },
+  T4: { pattern: /\bT4\b/, minMiB: 15000, catalogType: "NVIDIA_T4", memoryGB: 16 },
+  L4: { pattern: /\bL4\b/, minMiB: 22000, catalogType: "NVIDIA_L4", memoryGB: 24 },
+  A10G: { pattern: /\bA10G\b/, minMiB: 22000, catalogType: "NVIDIA_A10G", memoryGB: 24 },
+  A16: { pattern: /\bA16\b/, minMiB: 15000, catalogType: "NVIDIA_A16", memoryGB: 16 },
+  A40: { pattern: /\bA40\b/, minMiB: 45000, catalogType: "NVIDIA_A40", memoryGB: 48 },
+  L40S: { pattern: /\bL40S/, minMiB: 45000, catalogType: "NVIDIA_L40S", memoryGB: 48 },
+  "A100-40GB": { pattern: /\bA100/, minMiB: 39000, maxMiB: 60000, catalogType: "NVIDIA_A100", memoryGB: 40 },
+  "A100-80GB": { pattern: /\bA100/, minMiB: 79000, catalogType: "NVIDIA_A100", memoryGB: 80 },
+  H100: { pattern: /\bH100/, minMiB: 79000, catalogType: "NVIDIA_H100", memoryGB: 80 },
+  H200: { pattern: /\bH200/, minMiB: 139000, catalogType: "NVIDIA_H200", memoryGB: 141 },
+  B200: { pattern: /\bB200/, minMiB: 178000, catalogType: "NVIDIA_B200", memoryGB: 192 },
 };
 
 export function gpuSpec(value) {
@@ -33,6 +37,12 @@ export function gpuSpec(value) {
   if (!match || !Object.hasOwn(gpuModels, match[1]))
     throw new Error(`--gpu must be one of ${Object.keys(gpuModels).join(", ")}, optionally with :COUNT (1-8), such as H100 or A100-80GB:2.`);
   return { model: match[1], count: Number(match[2] || 1) };
+}
+
+// True when a compute catalog plan carries exactly the requested whole GPUs.
+export function gpuMatches(value, machine) {
+  const { model, count } = gpuSpec(value), expected = gpuModels[model];
+  return machine.gpu_type === expected.catalogType && machine.gpu_vram_gb === expected.memoryGB * count;
 }
 
 // Checks one nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits result.
@@ -139,11 +149,13 @@ function requestURL(provider, operation) {
   throw new Error(`Unsupported ${provider} operation ${operation}; no request submitted.`);
 }
 
-export async function quote(operation, body, provider = "modal-tempo", state) {
+// Tempo rejects dry runs above its own default spend cap (10), so callers pass the
+// cap they compare the quote against. A dry run never pays.
+export async function quote(operation, body, provider = "modal-tempo", state, maximum) {
   provider = providerId(provider);
   const { url, headers = [] } = operation === "extend"
     ? await (await import("./compute.mjs")).extensionEndpoint(state) : { url: requestURL(provider, operation) };
-  const result = await runProcess(tempo, ["request", ...paymentOptions, ...headers, "--dry-run", "--retries", "0", "-m", "60", "-X", "POST", "--json", JSON.stringify(body), url], { timeoutMs: 60000 });
+  const result = await runProcess(tempo, ["request", ...paymentOptions, ...headers, ...(maximum === undefined ? [] : ["--max-spend", maximum]), "--dry-run", "--retries", "0", "-m", "60", "-X", "POST", "--json", JSON.stringify(body), url], { timeoutMs: 60000 });
   if (result.code !== 0) {
     let detail = "";
     try {
@@ -159,6 +171,10 @@ export async function quote(operation, body, provider = "modal-tempo", state) {
   }
   let offer;
   try { offer = JSON.parse(result.stdout); } catch { throw new Error("Provider returned an unreadable quote."); }
+  // A plain HTTP status instead of a challenge means the route is gone or failing,
+  // not that the terms changed.
+  if (offer.payment_required === false && Number.isInteger(offer.status))
+    throw new Error(`Quote unavailable from ${provider}${body.plan ? ` for ${body.plan} in ${body.region}` : ""}: HTTP ${offer.status} instead of a payment challenge. No payment submitted.`);
   if (offer.payment_required !== true || offer.intent !== "charge" || offer.method !== "tempo" ||
       offer.chain_id !== paymentTerms.chainId || offer.token?.toLowerCase() !== paymentTerms.token)
     throw new Error("Provider changed its payment terms. No payment submitted.");

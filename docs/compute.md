@@ -1,6 +1,6 @@
 # Choosing compute
 
-Use a Linux VPS for repository builds, SSH or long-running work. You get a
+Use a Linux VPS for repository builds, SSH, GPU or long-running work. You get a
 machine with its own resources and a rental deadline. A sandbox runs commands
 inside a managed environment; a short code job returns a result without leaving
 a machine to connect to. Use Judge0 for a short, self-contained source file.
@@ -53,33 +53,36 @@ outflow are distinct from the quoted service charge.
 | Option | Workload | Integration |
 | --- | --- | --- |
 | Compute gateway / Vultr and DigitalOcean | Linux VMs and prepared environments | Managed rentals and tasks |
-| Modal | Sandboxes, optionally with a GPU | Managed `run`, results and cleanup |
+| Compute gateway / Vultr GPU plans | GPU VMs with SSH | `run --gpu` and `rent --gpu` |
+| Modal | Sandboxes | Unavailable since December 4, 2026 |
 | Judge0 / Locus MPP | Short code execution | `run --from`, `status`, local results |
 | Build With Locus | ARM64 container services and databases | Discovery; recurring credit billing needs separate lifecycle support |
 
-## GPU sandboxes
+## GPU machines
 
 Use the same managed workflow with a GPU:
 
 ```sh
-fission run gpu-job --gpu T4 --duration 1h --work-duration 1m --budget 1 -- nvidia-smi
+fission run gpu-job --gpu A40 --duration 2h --work-duration 30m --budget 60 -- nvidia-smi
+fission rent gpu-box --gpu L40S --duration 6h --budget 60
 ```
 
-Inspect the quote, then add `--approve`. Fission collects results and closes the
-sandbox. `--provider modal-tempo` selects a CPU sandbox. Both use the controller
-and the usual `status` and `stop` commands. Sandboxes have no SSH access or
-CPU/memory/disk guarantees. Omit VM region and machine flags.
+Inspect the quote, then add `--approve`. `--gpu` selects the cheapest compute
+gateway VM with exactly the requested whole GPUs, in `--region` or anywhere when
+omitted. Rentals give SSH access as usual. GPU plans have no starter resize, so
+they prepay whole days; early cleanup does not imply a refund. Vultr's Ubuntu
+24.04 image already carries the NVIDIA driver.
 
-Accepted GPU types are T4, L4, A10G, L40S, A100-40GB, A100-80GB, H100, H200 and B200,
-optionally with `:COUNT` (1–8). Each command, status check and transfer chunk is a
-paid call. Planning leaves room for one observation per 15 seconds plus lifecycle
-calls. Transfers share the remaining allocation; termination keeps reserved funds.
+Accepted GPU types are A16, A40, L40S, A100-80GB, H100, H200 and B200, optionally
+with `:COUNT`. Fractional vGPU plans never match. Catalog stock changes often; the
+quote, not the catalog, shows what can be bought now. After purchase Fission runs
+`nvidia-smi` once over SSH and requires the requested count, model and memory
+before its bootstrap starts. A mismatch stops preparation and triggers managed
+cleanup. The observation is retained in `guestGpu`.
 
-The gateway prices any GPU name it receives, including names Modal does not
-offer, so a quote is not proof of the hardware. After purchase Fission runs
-`nvidia-smi` once and requires the requested count, model and memory before its
-bootstrap starts. A mismatch stops preparation and triggers managed cleanup.
-The observation is retained in `guestGpu`. Advanced workspaces still require explicit close.
+Modal sandboxes (`--provider modal-tempo`) are unavailable: on December 4, 2026
+modal.mpp.tempo.xyz returned HTTP 404 on every route and Modal left the MPP
+service directory. Saved sandbox records remain observable for status and cleanup.
 
 Locus's [billing guide](https://buildwithlocus.com/billing.md) specifies $1.50 per
 service/month for MPP-funded workspaces (checked October 15, 2026). The lower

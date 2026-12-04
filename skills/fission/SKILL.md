@@ -36,9 +36,9 @@ Preview pays nothing. Inspect resources, fresh quote, deadlines, provider warnin
 and retained authorization. Repeat with `--approve` only within user authorization.
 Use `fission help tasks` for uploads, setup, checks and multi-machine task files.
 Use `--region europe` or `--region anywhere` when the user permits broader
-selection. For GPU work, use `run --gpu TYPE[:COUNT]` without a VM region. Use
-`--provider modal-tempo` for a CPU sandbox. Sandbox commands, polls and transfers
-share the task budget; they do not provide SSH or guaranteed CPU/RAM/disk sizes.
+selection. For GPU work, add `--gpu TYPE[:COUNT]` to `run` or `rent`; it picks the
+cheapest matching GPU VM (anywhere unless `--region` is given) and prepays whole
+days, so inspect the quote. Modal sandboxes are unavailable.
 Use `fission help code` for source-file jobs without a VM where suitable.
 For browser work, add `--browser`; preparation and work receive
 `FISSION_BROWSER_URL`. Install a CDP client such as Playwright in preparation

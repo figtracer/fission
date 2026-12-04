@@ -16,9 +16,9 @@ authorization. Use `status work`, `ssh work` for rentals, and `stop work` to fin
 Use `--region europe` or `--region anywhere` to compare a broader shortlist.
 Amounts are examples, not live quotes. `fission help run` lists all options.
 
-For GPU work, replace the region with `--gpu T4` (or another supported type).
-`--provider modal-tempo` selects a CPU sandbox. Both use managed results and
-cleanup; sandbox API calls share the task budget. See [compute options](compute.md).
+For GPU work, add `--gpu L40S` (or another supported type) to `run` or `rent`.
+It selects the cheapest matching GPU VM, anywhere unless `--region` narrows it.
+GPU VMs prepay whole days. See [compute options](compute.md).
 Extend a ready SSH rental with `fission extend work --duration 24h --budget 1`;
 inspect the quote before adding `--approve`.
 
