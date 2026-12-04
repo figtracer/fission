@@ -45,6 +45,6 @@ export async function quoteMachine(input) {
   if (!machine) throw new Error("Machine or region is no longer listed. Reload Available.");
   const offer = await quote("create", { plan: id, provider: machine.operator, region,
     os_id: machine.operator === "digitalocean" ? "ubuntu-24-04-x64" : 2284, prepaid_hours: 24, label: "fission-quote",
-    ...(machine.operator === "digitalocean" ? { ssh_public_key: quotePublicKey } : {}) }, "compute-mpp");
+    ...(machine.operator === "digitalocean" ? { ssh_public_key: quotePublicKey } : {}) }, "compute-mpp", undefined, current.ceiling === "unset" ? undefined : current.ceiling);
   return `${id} / ${region}: ${offer.amount} USDC.e for 24h / quoted ${new Date().toISOString()}${current.ceiling !== "unset" && units(offer.amount) > units(current.ceiling) ? " / above VM cap" : ""}`;
 }

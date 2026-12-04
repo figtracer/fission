@@ -91,16 +91,16 @@ async function planTask(name, options, command, experiment) {
   if (units(options.budget) > units(ledger.availableToAllocate)) throw new Error("Retained aggregate authorization cannot cover this task. No quote or purchase submitted.");
   if (experiment) task.experiment = experiment;
   const { digest, ...recipe } = definition;
-  const sandbox = options.provider === "modal-tempo" || options.gpu !== undefined;
+  const sandbox = options.provider === "modal-tempo";
   const plan = await createPlan(name, { recipe, repo: options.repo, ref: options.ref, disk,
     cpu: options.cpu, memory: options.memory, budget: options.budget, duration: options.duration,
-    region: options.region, machine: options.machine, provider: options.provider || (sandbox ? "modal-tempo" : options.machine ? "compute-mpp" : undefined), gpu: options.gpu,
+    region: options.region, machine: options.machine, provider: options.provider || (sandbox ? "modal-tempo" : options.machine || options.gpu !== undefined ? "compute-mpp" : undefined), gpu: options.gpu,
     cheapest: !sandbox && !options.machine, kind: sandbox ? "sandbox" : "vm", os: "linux", ...(sandbox ? {} : { arch: "x86_64" }),
     "no-resize": options["no-resize"] }, task);
   if (plan.status === "unavailable") return { ...plan, name, cache: task.cache || null, guidance: task.guidance };
   const preview = { name, plan: plan.id, paymentSubmitted: false, ...(task.kind ? { kind: task.kind } : {}), harness: task.harness, mode: task.mode,
     ...(task.chain ? { chain: task.chain } : {}),
-    provider: plan.provider, machine: plan.machine?.id || null, gpu: plan.body.gpu, resources: plan.capabilities, region: plan.body.region, providerWarning: plan.providerWarning,
+    provider: plan.provider, machine: plan.machine?.id || null, gpu: plan.gpu || null, resources: plan.capabilities, region: plan.body.region, providerWarning: plan.providerWarning,
     quote: amount(units(plan.creationQuote) + (task.browser ? units(task.browser.quote) : 0n)), machineQuote: plan.creationQuote, browser: task.browser || null, watchdog: task.watchdog || null, allocation: plan.totalCap, currency: "USDC.e", timing: task.timing,
     lease: plan.lease || (sandbox ? { timeoutSeconds: plan.body.timeout } : { prepaidHours: plan.body.prepaid_hours }), context: task.context,
     setup: {
@@ -343,7 +343,7 @@ export async function extendRental(name, options) {
       if (!["active", "running"].includes(state.providerStatus) || !Number.isFinite(cutoff) || Date.now() >= cutoff)
         throw new Error("Provider has not confirmed an active rental with enough remaining time.");
       const body = { extend_hours: Math.ceil(seconds / 3600) };
-      const offer = await quote("extend", body, state.provider, state);
+      const offer = await quote("extend", body, state.provider, state, options.budget);
       if (units(offer.amount) > units(options.budget)) throw new Error("Extension quote exceeds the additional budget; no payment submitted.");
       const deadline = task.deadline + seconds * 1000;
       if (!Number.isSafeInteger(deadline) || !Number.isFinite(new Date(deadline).getTime())) throw new Error("Extension deadline is not representable.");

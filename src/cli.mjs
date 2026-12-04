@@ -25,7 +25,7 @@ function summary(state) {
     remoteStatus: state.remoteStatus, providerStatus: state.providerStatus, resizePending: state.resizePending, observedResources: state.observedResources, exportedTo: state.exportedTo,
     lease: state.lease, leasePhase: state.leasePhase, preparationAcceptance: state.preparationAcceptance,
     accessObservations: state.accessObservations, initialization: state.initialization, guestResources: state.guestResources,
-    gpu: state.body?.gpu, guestGpu: state.guestGpu, preparationError: state.preparationError,
+    gpu: state.gpu || state.body?.gpu, guestGpu: state.guestGpu, preparationError: state.preparationError,
     creationQuote: state.creationQuote, creationCap: state.creationCap,
     totalCap: state.totalCap, bootstrapJob: state.bootstrapJob, repairJob: state.repairJob, source: state.source, planId: state.id,
     ...(state.cacheHost ? { cacheHost: state.cacheHost } : {}),
@@ -98,7 +98,7 @@ async function main() {
   if (!advanced && !["ui", "run", "rent", "extend", "ssh", "status", "stop", "help", "budget", "campaign", "install", "controller"].includes(command))
     throw new Error(`Use fission advanced ${command} for low-level recovery; fission help shows the managed workflow.`);
   const allowed = {
-    controller: [], install: ["output"], skill: ["output"], guide: [], report: ["log", "notes", "measurements", "output"], capabilities: [], help: [], ui: [], tmux: [], ssh: ["tmux"], spending: ["refresh"], machines: ["profile", "region", "duration", "max-spend", "cpu", "memory", "disk", "os", "arch", "kind"], budget: ["total-spend", "approve", "vm-max-spend", "profile", "raise-to", "approval"],
+    controller: [], install: ["output"], skill: ["output"], guide: [], report: ["log", "notes", "measurements", "output"], capabilities: [], help: [], ui: [], tmux: [], ssh: ["tmux"], spending: ["refresh"], machines: ["profile", "region", "duration", "max-spend", "cpu", "memory", "disk", "os", "arch", "kind", "gpu"], budget: ["total-spend", "approve", "vm-max-spend", "profile", "raise-to", "approval"],
     plan: ["from", "recipe", "duration", "max-spend", "total-spend", "profile", "os", "arch", "kind", "cpu", "memory", "disk", "repo", "ref", "provider", "machine", "region", "budget", "cheapest", "gpu"],
     extend: ["duration", "budget", "approve", "resume"],
     open: ["plan", "approve"], stop: [], supervise: [],

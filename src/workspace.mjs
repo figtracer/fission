@@ -160,9 +160,12 @@ async function prepareState(state) {
       await compute.verifyGuest(state, { deadline });
     }
   }
-  if (state.provider === "modal-tempo" && state.body?.gpu && !state.guestGpu) {
-    // One paid nvidia-smi check before bootstrap. Its request ID is saved first, so
-    // an interrupted check is read back from its saved response, never paid again.
+  // Saved Modal sandbox records keep the GPU in their creation body.
+  const gpu = state.gpu || state.body?.gpu;
+  if (gpu && !state.guestGpu) {
+    // One nvidia-smi check before bootstrap. Its request ID is saved first, so an
+    // interrupted check is read back from its saved response. A paid Modal check is
+    // never repeated; a VM check is a free read-only SSH command and runs again.
     state.gpuCheckRequest ??= randomUUID();
     await save(state);
     const requests = join(directory(state.name), "requests");
@@ -170,11 +173,17 @@ async function prepareState(state) {
     if (await readJSON(join(requests, `${state.gpuCheckRequest}.json`))) {
       try { result = JSON.parse(await readFile(join(requests, `${state.gpuCheckRequest}.response.json`), "utf8")); }
       catch { /* An empty or partial response leaves the check unresolved. */ }
-      if (!Number.isInteger(result?.returncode))
-        throw new Error(`GPU check request ${state.gpuCheckRequest} is unresolved; inspect ${requests}. It is not repeated.`);
-    } else result = await execute(state, ["sh", "-c", "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits"],
+      if (!Number.isInteger(result?.returncode)) {
+        if (state.provider !== "compute-mpp")
+          throw new Error(`GPU check request ${state.gpuCheckRequest} is unresolved; inspect ${requests}. It is not repeated.`);
+        result = undefined;
+        state.gpuCheckRequest = randomUUID();
+        await save(state);
+      }
+    }
+    result ??= await execute(state, ["sh", "-c", "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits"],
       operationCap, state.gpuCheckRequest, { deadline });
-    state.guestGpu = verifyGpu(state.body.gpu, result);
+    state.guestGpu = verifyGpu(gpu, result);
     if (!state.guestGpu.verified) {
       state.phase = "prepare_failed";
       state.preparationError = `GPU check failed: ${state.guestGpu.problems.join("; ")}. No bootstrap launched. ${state.task ? "Managed cleanup will follow." : `Close with advanced close ${state.name} --discard-output.`}`;

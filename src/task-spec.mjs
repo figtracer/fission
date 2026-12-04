@@ -16,13 +16,13 @@ export async function taskSpec(options, command) {
   if (rental && options.browser) throw new Error("Browser sessions accompany run commands; rent provides SSH access.");
   if (options.watchdog !== undefined) {
     const { checkWatchdog } = await import("./watchdog.mjs");
-    if (options.provider === "modal-tempo" || options.gpu !== undefined) throw new Error("The deadline watchdog supports compute VMs. Sandboxes retain their provider timeout.");
+    if (options.provider === "modal-tempo") throw new Error("The deadline watchdog supports compute VMs. Sandboxes retain their provider timeout.");
     await checkWatchdog(options.watchdog);
   }
   if (options.provider !== undefined && !["compute-mpp", "modal-tempo"].includes(options.provider))
     throw new Error("Use compute-mpp for a VM or modal-tempo for a sandbox.");
-  if (rental && (options.provider === "modal-tempo" || options.gpu !== undefined))
-    throw new Error("Rent provides SSH access. Use run --gpu for a managed GPU sandbox.");
+  if (rental && options.provider === "modal-tempo")
+    throw new Error("Rent provides SSH access to a compute VM; sandboxes have no SSH.");
   if (rental && options["work-duration"] !== undefined) throw new Error("Rentals use --duration for their full lifetime; work-duration applies to run.");
   if (rental) {
     if (!Array.isArray(command) || command.length) throw new Error("Rentals hand over access; use run to execute a workload.");

@@ -14,8 +14,7 @@ Options:
   --cpu N --memory GiB --disk GiB  Minimum machine resources
   --machine ID                    Select an exact catalog machine
   --region ID|europe|anywhere      Compare within an exact region or broader scope
-  --gpu TYPE[:COUNT]              Run on a verified Modal GPU sandbox
-  --provider modal-tempo          Use a CPU sandbox; no SSH/resource guarantees
+  --gpu TYPE[:COUNT]              Cheapest matching GPU VM; also works with rent
   --browser                       Attach a paid Browserbase session to this run
   --watchdog HTTPS_ORIGIN         Cloud deadline cleanup for compute VMs
   --no-resize                     Direct provisioning (required above 4 CPU/8 GiB)
@@ -31,8 +30,9 @@ The browser quote shares the task budget and cleanup. Install your browser clien
 in preparation. See docs/browser.md. --watchdog requires your deployed worker
 and FISSION_WATCHDOG_TOKEN; see docs/controller.md. Its deadline cannot extend.
 
-VM runs require --region; GPU/sandbox runs omit it. Sandbox API calls, including
-polling and file transfers, share the task budget. Cleanup keeps reserved funds.
+VM runs require --region; --gpu defaults to anywhere. GPU types: A16, A40, L40S,
+A100-80GB, H100, H200 or B200, optionally :COUNT for whole GPUs. GPU VMs prepay
+whole days. One nvidia-smi check must match before setup, or cleanup follows.
 
 TOTAL includes 30m provisioning, setup, WORK and 15m cleanup. Allowances are
 estimates, not performance guarantees. A prepaid lease may outlast your task.
@@ -101,7 +101,7 @@ Read fission help rental for accounting and recovery details.`;
 // Recovery syntax shares the actual low-level implementations, not a second
 // lifecycle. Detailed policy belongs in the guides rather than a duplicate index.
 const advanced = {
-  plan: "NAME --recipe RECIPE --budget AMOUNT --duration DURATION --cheapest --region REGION [--repo URL --ref SHA] [--cpu N --memory GiB --disk GiB]\n       fission advanced plan NAME --provider modal-tempo --gpu TYPE[:COUNT] --budget AMOUNT --duration DURATION\n\nGPU sandboxes use Modal: T4, L4, A10G, L40S, A100-40GB, A100-80GB, H100, H200 or B200,\noptionally :COUNT (1-8). After purchase one nvidia-smi check must match before bootstrap;\na mismatch leaves the sandbox prepare_failed. Close it with close NAME --discard-output.",
+  plan: "NAME --recipe RECIPE --budget AMOUNT --duration DURATION --cheapest --region REGION [--repo URL --ref SHA] [--cpu N --memory GiB --disk GiB]\n       fission advanced plan NAME --gpu TYPE[:COUNT] --budget AMOUNT --duration DURATION [--region REGION]\n\nGPU plans select the cheapest compute VM with exactly COUNT whole GPUs of TYPE.\nAfter purchase one nvidia-smi check must match before bootstrap; a mismatch\nleaves the machine prepare_failed. Close it with close NAME --discard-output.",
   open: "NAME --plan PLAN_ID --approve",
   prepare: "NAME [--duration DURATION]",
   repair: "NAME --duration DURATION --approve",
@@ -113,7 +113,7 @@ const advanced = {
   exec: "NAME [--json] -- COMMAND ARG...", upload: "NAME LOCAL_FILE /REMOTE_FILE", download: "NAME /REMOTE_FILE NEW_LOCAL_FILE",
   report: "NAME [JOB] [--log FILE] [--notes FILE] [--measurements FILE] [--output DIR]",
   list: "[--json]", status: "NAME [--refresh] [--json]", spending: "[--refresh]",
-  machines: "--region REGION [--profile PROFILE] [--duration DURATION] [--max-spend AMOUNT] [--cpu N --memory GiB --disk GiB]",
+  machines: "--region REGION [--profile PROFILE] [--duration DURATION] [--max-spend AMOUNT] [--cpu N --memory GiB --disk GiB] [--gpu TYPE[:COUNT]]",
   capabilities: "", recipes: "",
   storage: "[--storage-dir DIR] [--max-bytes BYTES]",
   cache: "init|list|save|restore (use command-specific help)", "cache init": "HOST",
