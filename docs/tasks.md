@@ -70,6 +70,19 @@ commands, logs and artifacts. A successful exit does not independently prove
 application correctness. Failed setup or work still triggers cleanup. Unknown
 deletion is never confirmed destruction. See [rental recovery](rental.md).
 
+With `--hold-on-failure` (or `"hold-on-failure": true` in a task file), a failed
+setup or workload keeps the machine instead. `status` reports phase `held` until
+the task cutoff; inspect it with `fission ssh NAME`, retry steps with
+`fission advanced run NAME JOB -- COMMAND`, then `fission stop NAME` to collect
+evidence and delete it. Early deletion refunds nothing, so holding a prepaid
+lease costs nothing extra.
+
+Before a purchase, Fission reads `tempo wallet whoami`. When the wallet's USDC.e
+balance or the paying access key's remaining USDC.e limit is below the quote, or
+the key has no USDC.e limit, it refuses before reserving budget or paying. A key
+not yet registered on chain gets a warning with the self-send that registers it.
+A payment that tempo refuses before signing releases its allocation.
+
 ## Older task files
 
 Ecosystem flags and bundled Foundry/Reth/Tempo setup have been removed from new

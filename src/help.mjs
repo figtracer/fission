@@ -18,6 +18,7 @@ Options:
   --browser                       Attach a paid Browserbase session to this run
   --watchdog HTTPS_ORIGIN         Cloud deadline cleanup for compute VMs
   --no-resize                     Direct provisioning (required above 4 CPU/8 GiB)
+  --hold-on-failure               Keep the machine after a failed step until cutoff
   --input FILE[=/workspace/PATH]   Upload a file; repeatable
   --artifact /workspace/PATH      Retrieve an output file; repeatable
   --cwd DIR                       Guest working directory (default /workspace)
@@ -43,6 +44,16 @@ Optional preparation contains argv arrays run after inputs arrive. Optional chec
 contain {name, scope: "tools", argv, result: "exit"|"json"}; JSON checks must emit
 {"ready":true}. No application checks are required or inferred. Setup failures
 stop the run. Use scripts or source archives for any repository or toolchain.
+
+Without --hold-on-failure, a failed setup or workload collects evidence and
+deletes the machine. With it, status shows phase held and the machine stays up
+until the task cutoff: inspect it with ssh NAME, retry with advanced run NAME
+JOB -- COMMAND, then stop NAME to collect evidence and delete it. A prepaid
+lease is not refunded by early deletion, so holding costs nothing extra.
+
+Before paying, run checks the wallet's USDC.e balance and the paying access key
+(TEMPO_ACCESS_KEY, else the login key) against the quote. A short balance or
+limit refuses without a payment or allocation.
 
 For multiple machines, replace task with machines: [{name, ...task}, ...]. Each
 has its own budget and lifetime; --budget bounds the combined allocation.

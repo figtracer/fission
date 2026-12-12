@@ -205,6 +205,10 @@ async function createFromFile(name, options) {
   return taskStatus(name);
 }
 
+// With hold-on-failure, a failed setup or workload keeps the machine until the
+// task's cutoff or stop NAME, so the prepaid lease can be inspected and reused.
+const failedStep = (task) => task.holdOnFailure && !task.stopRequestedAt ? "held" : "finish";
+
 export function nextTaskStep(state, jobs, now = Date.now()) {
   const task = state.task;
   if (!task) return "legacy";
@@ -216,22 +220,22 @@ export function nextTaskStep(state, jobs, now = Date.now()) {
   if (task.outcome || task.stopRequestedAt || now >= cutoff) return "finish";
   if (task.browser && task.browser.phase !== "ready") return "finish";
   if (task.watchdog && task.watchdog.phase !== "armed") return "finish";
-  if (state.phase === "prepare_failed") return "finish";
+  if (state.phase === "prepare_failed") return failedStep(task);
   const prepDeadline = Date.parse(state.requestedAt) + (task.timing.provisioningSeconds + task.timing.preparationSeconds) * 1000;
   if (!(task.kind === "rental" && task.readyAt) && !jobs.some((job) => job.id === "work") && now >= prepDeadline) return "finish";
   if (!state.bootstrapJob) return "prepare";
   const bootstrap = jobs.find((job) => job.id === (state.repairJob || state.bootstrapJob));
   if (!bootstrap || !jobDone(bootstrap) || bootstrap.phase === "succeeded" && state.phase !== "ready") return "bootstrap";
-  if (bootstrap.phase !== "succeeded") return "finish";
+  if (bootstrap.phase !== "succeeded") return failedStep(task);
   if (task.inputs.some((input) => !input.uploadedAt && !input.cacheSkippedAt)) return "upload";
   const preparation = jobs.find((job) => job.id === "preparation");
   if (task.preparation.length && !preparation) return "launch-preparation";
   if (preparation && !jobDone(preparation)) return "preparation";
-  if (preparation && preparation.phase !== "succeeded") return "finish";
+  if (preparation && preparation.phase !== "succeeded") return failedStep(task);
   if (task.kind === "rental") return task.readyAt ? "ready" : "readiness";
   const work = jobs.find((job) => job.id === "work");
   if (!work) return "launch-work";
-  return jobDone(work) ? "finish" : "work";
+  return !jobDone(work) ? "work" : work.phase === "succeeded" ? "finish" : failedStep(task);
 }
 
 export async function taskStatus(name, expectedExperiment) {
@@ -593,6 +597,16 @@ export async function supervise(name) {
               task.lastError = `Rental status: ${error.message}`;
             });
           }
+        } else if (step === "held") {
+          await update(name, (task, state) => {
+            if (task.heldAt) return;
+            const cutoff = Math.min(task.deadline, Date.parse(state.providerExpiresAt || state.deadlineEstimate)) - task.timing.cleanupSeconds * 1000;
+            task.heldAt = new Date().toISOString();
+            task.lastError = `A setup or workload step failed. The machine stays up until ${new Date(cutoff).toISOString()} for inspection: ` +
+              `use ssh NAME or advanced run NAME JOB -- COMMAND, then stop NAME to collect evidence and delete it.`;
+          });
+          await delay(60000);
+          continue;
         } else if (step === "prepare") {
           await prepare(name);
           await update(name, (task) => { if (task.lastError?.startsWith("prepare:")) delete task.lastError; });

@@ -4,7 +4,7 @@ import { recipe, duration, validateRecipe } from "./workspace.mjs";
 import { fingerprint } from "./experiments.mjs";
 
 // The same generic contract serves CLI commands, task files and machine groups.
-export const taskOptions = ["budget", "duration", "work-duration", "prepare-duration", "region", "machine", "provider", "gpu", "browser", "watchdog", "cpu", "memory", "disk", "no-resize", "repo", "ref", "cwd", "input", "artifact", "output"];
+export const taskOptions = ["budget", "duration", "work-duration", "prepare-duration", "region", "machine", "provider", "gpu", "browser", "watchdog", "cpu", "memory", "disk", "no-resize", "hold-on-failure", "repo", "ref", "cwd", "input", "artifact", "output"];
 export const taskFileOptions = [...taskOptions, "recipe", "preparation", "checks", "context", "kind"];
 
 export async function taskSpec(options, command) {
@@ -23,6 +23,8 @@ export async function taskSpec(options, command) {
     throw new Error("Use compute-mpp for a VM or modal-tempo for a sandbox.");
   if (rental && options.provider === "modal-tempo")
     throw new Error("Rent provides SSH access to a compute VM; sandboxes have no SSH.");
+  if (options["hold-on-failure"] !== undefined && typeof options["hold-on-failure"] !== "boolean") throw new Error("hold-on-failure must be true or false.");
+  if (rental && options["hold-on-failure"]) throw new Error("Rentals already stay open until stop NAME or their cutoff; hold-on-failure applies to run.");
   if (rental && options["work-duration"] !== undefined) throw new Error("Rentals use --duration for their full lifetime; work-duration applies to run.");
   if (rental) {
     if (!Array.isArray(command) || command.length) throw new Error("Rentals hand over access; use run to execute a workload.");
@@ -75,6 +77,6 @@ export async function taskSpec(options, command) {
   checks.push(...(options.checks || []));
   const resolved = validateRecipe({ name: "checks", prepare: [], artifacts: [], checks });
   return { definition, disk: options.disk, task: { schemaVersion: 2, ...(rental ? { kind: "rental" } : {}),
-    command, cwd, inputs, preparation, artifacts, ...(options.browser ? { browser: { phase: "planned", body: { estimatedMinutes: Math.ceil(total / 60) } } } : {}), ...(options.watchdog ? { watchdog: { url: options.watchdog } } : {}), scope: "tools", probes: resolved.checks,
+    command, cwd, inputs, preparation, artifacts, ...(options.browser ? { browser: { phase: "planned", body: { estimatedMinutes: Math.ceil(total / 60) } } } : {}), ...(options.watchdog ? { watchdog: { url: options.watchdog } } : {}), ...(options["hold-on-failure"] ? { holdOnFailure: true } : {}), scope: "tools", probes: resolved.checks,
     timing, output: resolve(options.output || "fission"), context: options.context || "User-supplied Linux workflow." } };
 }

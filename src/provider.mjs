@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { root, directory, readJSON, writeJSON, providerId } from "./state.mjs";
-import { units, reserve, releaseRejectedCreate } from "./budget.mjs";
+import { units, reserve, releaseRejectedCreate, BudgetRejected } from "./budget.mjs";
 
 const endpoint = "https://modal.mpp.tempo.xyz/sandbox/";
 const tempo = process.env.FISSION_TEMPO || process.env.LOANER_TEMPO || join(homedir(), ".tempo/bin/tempo");
@@ -86,11 +86,18 @@ function provisioningRecovery(response) {
     : "";
 }
 
-const rejectedCreate = (state, operation, result, responseText, metaText) => state.provider === "compute-mpp" && operation === "create" &&
+// tempo request 1.0.0 checks the access key's limit before it signs and reports
+// E_LIMIT_EXCEEDED, naming the charge token. Nothing reaches the provider then.
+const limitRefusedBeforeSigning = (stderr) => /^code: E_LIMIT_EXCEEDED$/m.test(stderr) &&
+  stderr.toLowerCase().includes(`token ${paymentTerms.token}`) &&
+  (stderr.includes("holds no limit that a charge spends") || stderr.includes("exceeds the access key's limit"));
+
+export const rejectedCreate = (state, operation, result, responseText, metaText) => state.provider === "compute-mpp" && operation === "create" &&
   result.code === 4 && !result.interruption && !result.stdout.trim() && !responseText && !metaText &&
-  /^code: E_PAYMENT$/m.test(result.stderr) && /^retryable: false$/m.test(result.stderr) &&
+  /^retryable: false$/m.test(result.stderr) && (limitRefusedBeforeSigning(result.stderr) ||
+  /^code: E_PAYMENT$/m.test(result.stderr) &&
   result.stderr.includes("Account keychain error: SpendingLimitExceeded(SpendingLimitExceeded)") &&
-  result.stderr.toLowerCase().includes(`delegated key may not cover payment token ${paymentTerms.token}`);
+  result.stderr.toLowerCase().includes(`delegated key may not cover payment token ${paymentTerms.token}`));
 
 export class CreateNotPurchased extends Error {
   constructor(requestId) {
@@ -155,7 +162,7 @@ export async function quote(operation, body, provider = "modal-tempo", state, ma
   provider = providerId(provider);
   const { url, headers = [] } = operation === "extend"
     ? await (await import("./compute.mjs")).extensionEndpoint(state) : { url: requestURL(provider, operation) };
-  const result = await runProcess(tempo, ["request", ...paymentOptions, ...headers, ...(maximum === undefined ? [] : ["--max-spend", maximum]), "--dry-run", "--retries", "0", "-m", "60", "-X", "POST", "--json", JSON.stringify(body), url], { timeoutMs: 60000 });
+  const result = await runProcess(tempo, ["request", ...paymentOptions, ...headers, ...(maximum === undefined ? [] : ["--max-spend", maximum]), "--dry-run", "-m", "60", "-X", "POST", "--json", JSON.stringify(body), url], { timeoutMs: 60000 });
   if (result.code !== 0) {
     let detail = "";
     try {
@@ -171,6 +178,9 @@ export async function quote(operation, body, provider = "modal-tempo", state, ma
   }
   let offer;
   try { offer = JSON.parse(result.stdout); } catch { throw new Error("Provider returned an unreadable quote."); }
+  // tempo request 1.0.0 writes camelCase keys; older versions wrote snake_case.
+  offer.payment_required ??= offer.paymentRequired;
+  offer.chain_id ??= offer.chainId;
   // A plain HTTP status instead of a challenge means the route is gone or failing,
   // not that the terms changed.
   if (offer.payment_required === false && Number.isInteger(offer.status))
@@ -180,6 +190,40 @@ export async function quote(operation, body, provider = "modal-tempo", state, ma
     throw new Error("Provider changed its payment terms. No payment submitted.");
   money(offer.amount);
   return offer;
+}
+
+// Raised before any reservation or request record, so a failed check leaves no
+// allocation behind. start() records the workspace as not_submitted.
+export class PaymentPreflightFailed extends BudgetRejected {}
+
+// Reads the paying wallet and access key before a purchase. Only clear evidence
+// refuses: an unreadable or unavailable whoami lets the payment client decide.
+export async function paymentPreflight(amount) {
+  if (amount === undefined || amount === null) return { checked: false };
+  const result = await runProcess(tempo, ["wallet", "whoami", "--format", "json"], { timeoutMs: 30000 });
+  let who;
+  try { who = result.code === 0 ? JSON.parse(result.stdout) : null; } catch { who = null; }
+  if (!who || !Array.isArray(who.balances)) return { checked: false };
+  const matches = (item) => item?.token?.toLowerCase() === paymentTerms.token;
+  const balance = who.balances.find(matches)?.amount ?? "0";
+  if (units(balance) < units(amount))
+    throw new PaymentPreflightFailed(`The wallet holds ${balance} ${paymentTerms.currency}, below the ${amount} quote. ` +
+      `Add ${paymentTerms.currency} (Bridged USDC) on Tempo mainnet to ${who.account}, or swap into it. No payment submitted.`);
+  const key = who.key;
+  const selected = key?.name ? ` --key ${key.name}` : "";
+  if (key && Array.isArray(key.limits)) {
+    const limit = key.limits.find(matches);
+    if (!limit)
+      throw new PaymentPreflightFailed(`Access key ${key.name} holds no ${paymentTerms.currency} limit, so tempo refuses it before signing. ` +
+        `Pay with a key that has one (TEMPO_ACCESS_KEY=NAME) or create one with tempo wallet keys create NAME --limit AMOUNT:${paymentTerms.currency}. No payment submitted.`);
+    if (limit.remaining !== undefined && units(limit.remaining) < units(amount))
+      throw new PaymentPreflightFailed(`Access key ${key.name} has ${limit.remaining} ${paymentTerms.currency} left of its limit, below the ${amount} quote. ` +
+        `Pay with another key (TEMPO_ACCESS_KEY=NAME) or create one with a higher limit. No payment submitted.`);
+  }
+  if (key?.published === false)
+    console.error(`⚠ Access key ${key.name} is not registered on chain yet. Some providers refuse a key's first payment; ` +
+      `registering it first costs only a fee: tempo wallet send 0.01 ${paymentTerms.currency} ${who.account}${selected}`);
+  return { checked: true, balance, key: key?.name };
 }
 
 export async function request(state, operation, body, maximum, id = randomUUID(), options = {}) {
@@ -203,6 +247,7 @@ export async function request(state, operation, body, maximum, id = randomUUID()
     error.notDispatched = true;
     throw error;
   }
+  if (state.provider === "compute-mpp" && operation === "create") await paymentPreflight(state.creationQuote);
   await reserve(state, operation, maximum, id);
   await writeJSON(intent, { id, operation, body, maximum, submittedAt: new Date().toISOString(), state: "submitting" });
   for (const path of [responsePath, metaPath]) {
@@ -214,7 +259,7 @@ export async function request(state, operation, body, maximum, id = randomUUID()
     error.notDispatched = true;
     throw error;
   }
-  const result = await runProcess(tempo, ["request", ...paymentOptions, ...headers, "--max-spend", maximum, "--retries", "0", "-m", "180", "-X", "POST", "--json", JSON.stringify(body), "-o", responsePath, "--write-meta", metaPath, url], { signal: options.signal, timeoutMs: Math.max(1, Math.min(180000, (options.deadline || Infinity) - Date.now())) });
+  const result = await runProcess(tempo, ["request", ...paymentOptions, ...headers, "--max-spend", maximum, "-m", "180", "-X", "POST", "--json", JSON.stringify(body), "-o", responsePath, "--write-meta", metaPath, url], { signal: options.signal, timeoutMs: Math.max(1, Math.min(180000, (options.deadline || Infinity) - Date.now())) });
   const responseText = await readFile(responsePath, "utf8");
   const metaText = await readFile(metaPath, "utf8");
   let response;

@@ -72,7 +72,7 @@ async function main() {
     input: { type: "string", multiple: true }, artifact: { type: "string", multiple: true },
     resume: { type: "boolean" }, wait: { type: "string" },
     refresh: { type: "boolean" }, "discard-output": { type: "boolean" }, cheapest: { type: "boolean" }, budget: { type: "string" },
-    "no-resize": { type: "boolean" }, browser: { type: "boolean" }, watchdog: { type: "string" },
+    "no-resize": { type: "boolean" }, "hold-on-failure": { type: "boolean" }, browser: { type: "boolean" }, watchdog: { type: "string" },
     plan: { type: "string" }, profile: { type: "string" }, os: { type: "string" }, arch: { type: "string" }, kind: { type: "string" },
     provider: { type: "string" }, machine: { type: "string" }, region: { type: "string" }, gpu: { type: "string" },
     cpu: { type: "string" }, memory: { type: "string" }, disk: { type: "string" }, repo: { type: "string" }, ref: { type: "string" }, "total-spend": { type: "string" }, "vm-max-spend": { type: "string" },
@@ -108,7 +108,7 @@ async function main() {
   };
   if (!advanced) {
     allowed.run = values.from ? ["from", "budget", "approve"] : [...taskOptions, "approve"];
-    allowed.rent = values.from ? ["from", "budget", "approve"] : [...taskOptions.filter((key) => key !== "work-duration"), "approve"];
+    allowed.rent = values.from ? ["from", "budget", "approve"] : [...taskOptions.filter((key) => !["work-duration", "hold-on-failure"].includes(key)), "approve"];
     allowed.status = ["refresh", "resume", "wait"];
   }
   for (const option of Object.keys(values))
@@ -262,11 +262,12 @@ async function main() {
         let result;
         do {
           result = name ? await taskStatus(name) : await Promise.all((await list()).map(async state => await codeStatus(state.name) || await taskStatus(state.name)));
-          if (!values.wait || result.phase === "done" || result.kind === "rental" && result.ready) break;
+          if (!values.wait || result.phase === "done" || result.phase === "held" || result.kind === "rental" && result.ready) break;
           await delay(Math.min(1000, Math.max(0, until - Date.now())));
         } while (Date.now() < until);
         emit(result);
-        if (values.wait && result.phase !== "done" && !(result.kind === "rental" && result.ready)) process.exitCode = 2;
+        if (values.wait && result.phase === "held") process.exitCode = 1;
+        else if (values.wait && result.phase !== "done" && !(result.kind === "rental" && result.ready)) process.exitCode = 2;
         else if (values.wait && result.phase === "done" && !["succeeded", "closed"].includes(result.outcome)) process.exitCode = 1;
         break;
       }
